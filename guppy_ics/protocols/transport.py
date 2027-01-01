@@ -2,54 +2,57 @@ from __future__ import annotations
 
 from guppy_ics.core.addressing import classify_ip_address, communication_scope
 from guppy_ics.protocols.base import ProtocolPlugin
+from guppy_ics.core.sessions import track
 
 
 class TransportPlugin(ProtocolPlugin):
-    """
-    Infrastructure plugin:
-    Matches TCP/UDP traffic but does not register
-    communications or assets.
-
-    Exists only to ensure transport layers are
-    observable for debugging / future use.
-    """
-    name = "Transport (TCP/UDP)"
+    """Record outer IP transport flows independently of presentation plugins."""
+    name = "Transport (TCP/UDP/ICMP)"
     slug = "transport"
     safe_by_default = True
 
-    def __init__(self):
-        self.flows = {}
-
     def match(self, packet) -> bool:
-        try:
-            return (
-                packet.haslayer("IP")
-                and (packet.haslayer("TCP") or packet.haslayer("UDP"))
-            )
-        except Exception:
-            return False
+        return packet.haslayer("IP") or packet.haslayer("IPv6")
 
     def process(self, packet, state) -> None:
         try:
-            ip = packet["IP"]
-            layer_name = "TCP" if packet.haslayer("TCP") else "UDP"
-            layer = packet[layer_name]
-            protocol = layer_name.lower()
+            ip = packet
+            while ip and ip.__class__.__name__ not in {"IP", "IPv6"}:
+                ip = ip.payload
+            if not ip:
+                return
+            layer = ip.payload
+            if ip.__class__.__name__ == "IP" and (ip.frag or int(ip.flags) & 1):
+                state.coverage.add("ip_fragment")
+                return
+            while layer.__class__.__name__.startswith("IPv6ExtHdr"):
+                if layer.__class__.__name__ == "IPv6ExtHdrFragment":
+                    state.coverage.add("ip_fragment")
+                    return
+                layer = layer.payload
+            protocol = layer.__class__.__name__.lower()
+            if protocol.startswith("icmpv6"):
+                protocol = "icmpv6"
+            if protocol not in {"tcp", "udp", "icmp", "icmpv6"}:
+                number = ip.proto if ip.__class__.__name__ == "IP" else layer.underlayer.nh
+                protocol = f"ip_{number}"
+                state.coverage.add("unsupported_ip_protocol")
             src_ip = str(ip.src)
             dst_ip = str(ip.dst)
-            src_port = int(layer.sport)
-            dst_port = int(layer.dport)
-            src_mac = str(getattr(packet, "src", "") or "")
-            dst_mac = str(getattr(packet, "dst", "") or "")
+            src_port = int(getattr(layer, "sport", 0)) if protocol in {"tcp", "udp"} else 0
+            dst_port = int(getattr(layer, "dport", 0)) if protocol in {"tcp", "udp"} else 0
+            src_mac = str(packet.src) if packet.haslayer("Ether") else ""
+            dst_mac = str(packet.dst) if packet.haslayer("Ether") else ""
             pkt_time = _packet_time(packet)
 
-            if classify_ip_address(src_ip):
-                state.register_special_address(src_ip)
-            if classify_ip_address(dst_ip):
-                state.register_special_address(dst_ip)
+            for endpoint in (src_ip, dst_ip):
+                if classify_ip_address(endpoint):
+                    state.register_special_address(endpoint)
+                else:
+                    state.register_asset(endpoint, evidence_layer="l3")
 
-            key = (protocol, src_ip, src_port, dst_ip, dst_port)
-            existing = self.flows.get(key)
+            key = (*state.network_context, protocol, src_ip, src_port, dst_ip, dst_port)
+            existing = state.flows.get(key)
             if not existing:
                 existing = {
                     "transport_protocol": protocol,
@@ -60,14 +63,13 @@ class TransportPlugin(ProtocolPlugin):
                     "src_mac": src_mac or None,
                     "dst_mac": dst_mac or None,
                     "packet_count": 1,
-                    "byte_count": len(bytes(packet)),
+                    "byte_count": len(packet),
                     "first_seen": pkt_time,
                     "last_seen": pkt_time,
                     "scope": communication_scope(dst_ip, dst_mac),
-                    "server_port": _server_port(protocol, src_port, dst_port),
-                    "direction": "client_to_server" if _server_port(protocol, src_port, dst_port) == dst_port else "server_to_client",
+                    "direction": "observed",
                 }
-                self.flows[key] = existing
+                state.flows[key] = existing
                 evidence = state.register_evidence(
                     evidence_type=f"{protocol}_service_observation",
                     protocol=protocol,
@@ -78,10 +80,12 @@ class TransportPlugin(ProtocolPlugin):
                 )
                 if evidence:
                     existing["_evidence_ref"] = evidence["attributes"]
+                track(state, packet, layer, existing)
                 return
 
+            track(state, packet, layer, existing)
             existing["packet_count"] += 1
-            existing["byte_count"] += len(bytes(packet))
+            existing["byte_count"] += len(packet)
             existing["last_seen"] = pkt_time
             evidence_ref = existing.get("_evidence_ref")
             if evidence_ref is not None:
@@ -89,6 +93,7 @@ class TransportPlugin(ProtocolPlugin):
                 evidence_ref["byte_count"] = existing["byte_count"]
                 evidence_ref["last_seen"] = existing["last_seen"]
         except Exception:
+            state.coverage.add("transport_parse_error")
             return
 
 
@@ -97,12 +102,3 @@ def _packet_time(packet) -> str | None:
         return str(float(packet.time))
     except Exception:
         return None
-
-
-def _server_port(protocol: str, src_port: int, dst_port: int) -> int:
-    well_known_limit = 1024
-    if dst_port < well_known_limit and src_port >= well_known_limit:
-        return dst_port
-    if src_port < well_known_limit and dst_port >= well_known_limit:
-        return src_port
-    return min(src_port, dst_port)

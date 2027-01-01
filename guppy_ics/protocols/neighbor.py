@@ -84,6 +84,10 @@ def _register_neighbor_asset(
     dst_mac: str,
     fields: Dict[str, Any],
 ) -> None:
+    for key in ("chassis_id", "device_id", "system_name", "port_id", "port_description",
+                "system_description", "management_address"):
+        if fields.get(key):
+            state.interface_facts.add((*state.network_context, src_mac, protocol, key, str(fields[key])))
     metadata = {"raw_protocol_identity": {protocol: fields}}
     if fields.get("system_name"):
         metadata["hostname"] = fields["system_name"]
@@ -136,9 +140,15 @@ def _parse_lldp(payload: bytes) -> Dict[str, Any]:
         offset += length
 
         if tlv_type == 1 and len(value) >= 2:
-            fields["chassis_id"] = _decode_tlv_string(value[1:])
+            if value[0] == 4 and len(value) == 7:
+                fields["chassis_id"] = value[1:].hex(":")
+            else:
+                fields["chassis_id"] = _decode_tlv_string(value[1:])
         elif tlv_type == 2 and len(value) >= 2:
-            fields["port_id"] = _decode_tlv_string(value[1:])
+            if value[0] == 3 and len(value) == 7:
+                fields["port_id"] = value[1:].hex(":")
+            else:
+                fields["port_id"] = _decode_tlv_string(value[1:])
         elif tlv_type == 4:
             fields["port_description"] = _decode_tlv_string(value)
         elif tlv_type == 5:

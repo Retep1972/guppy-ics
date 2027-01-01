@@ -2,6 +2,8 @@
 # A valid MAC here means: a unicast host identifier
 # (not broadcast, not all-zero, not multicast)
 
+import re
+
 INVALID_MACS = {
     "00:00:00:00:00:00",
     "ff:ff:ff:ff:ff:ff",
@@ -20,7 +22,7 @@ def is_valid_mac(mac: str | None) -> bool:
     Multicast MAC detection is done by checking the
     least-significant bit of the first octet.
     """
-    if not mac:
+    if not mac or not re.fullmatch(r"(?:[a-fA-F0-9]{2}:){5}[a-fA-F0-9]{2}", mac):
         return False
 
     mac = mac.lower()

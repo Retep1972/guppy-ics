@@ -1,0 +1,53 @@
+<section class="network-view">
+    <h2>Communications</h2>
+    <p class="note">{{ communications|length }} displayed relationships from {{ summary.communications }} raw communication records. DNS rows combine UDP client ports per resolver, interface and VLAN. Reply counts reflect only this capture.</p>
+    <div style="overflow:auto">
+    <table>
+        <thead><tr><th>Protocol</th><th>Source</th><th>Source port</th><th>Destination</th><th>Destination port</th><th>Activity</th></tr></thead>
+        <tbody>
+        {% for c in communications %}
+            {% set m = c.metadata %}
+            <tr>
+                <td>{{ c.protocol }}{% if m.ports and c.protocol == "dns" %} / UDP<br>{{ m.interface }} &middot; {{ m.vlan }}{% endif %}</td>
+                <td>{{ c.src_label }}{% if c.src_ip and c.src_ip != c.src_label %}<br>{{ c.src_ip }}{% endif %}</td>
+                <td>{% if m.ports and c.protocol == "dns" %}<details><summary>{{ m.src_port }}</summary><span style="overflow-wrap:anywhere">{{ m.ports|join(', ') }}</span></details>{% else %}{{ m.src_port|default('') }}{% endif %}</td>
+                <td>{{ c.dst_label }}{% if c.dst_ip and c.dst_ip != c.dst_label %}<br>{{ c.dst_ip }}{% endif %}</td>
+                <td>{{ m.dst_port|default('') }}</td>
+                <td>{{ c.function or '' }}{% if m.snmp_version %} SNMP {{ m.snmp_version|upper }}{% endif %}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+    <h2>Topology</h2>
+    <p class="note">Arrows show observed traffic or group membership. They do not establish physical cabling, control authority or firewall permissions.</p>
+    {% if graph is defined %}{% include "topology_graph.html" %}{% endif %}
+    {% for title, nodes in topology_layers %}
+        <h3>{{ title }}</h3>
+        {% if nodes %}
+        <ul class="topology-tree">
+        {% for src, edges in nodes.items() %}
+            <li class="topology-node"><strong class="topology-root">{{ src }}</strong>
+                <ul>{% for edge in edges %}<li class="topology-edge">{{ edge }}</li>{% endfor %}</ul>
+            </li>
+        {% endfor %}
+        </ul>
+        {% else %}<p>No relationships decoded for this layer.</p>{% endif %}
+        {% if loop.first %}
+        <h3>Layer 2 to Layer 3 / Address evidence</h3>
+        <p class="note">LLDP and CDP advertise management addresses. ARP reports address bindings.
+        A next hop can be a gateway. A blank IP means no association was observed for that MAC.
+        Review differing MACs before treating them as one device.</p>
+        <div style="overflow:auto">
+        <table>
+            <thead><tr><th>MAC</th><th>IP</th><th>Evidence</th><th>Device / port</th><th>Interface / VLAN</th></tr></thead>
+            <tbody>{% for row in address_rows %}
+                <tr><td>{{ row.mac }}</td><td>{{ row.ip }}</td>
+                    <td>{{ row.evidence }}{% if row.conflict %} <strong> &middot; Review binding</strong>{% endif %}</td>
+                    <td>{{ row.label or '' }}</td><td>{{ row.interface }}{% if row.vlan %} / {{ row.vlan }}{% endif %}</td></tr>
+            {% endfor %}</tbody>
+        </table>
+        </div>
+        {% endif %}
+    {% endfor %}
+</section>

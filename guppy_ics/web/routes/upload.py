@@ -3,8 +3,9 @@ import html, os, uuid, threading, shutil, csv, tempfile, zipfile
 import urllib.error
 import re
 from datetime import datetime
-from io import StringIO
-from collections import defaultdict
+from io import BytesIO
+from guppy_ics.web.topology import network_graph
+from guppy_ics.web.network_view import address_rows, layered_topology, summarize_dns
 from typing import Optional
 
 from fastapi import APIRouter, Request, UploadFile, File, Form
@@ -14,7 +15,6 @@ from guppy_ics.analysis.run import analyze_pcap
 from guppy_ics.web.deps import templates
 from guppy_ics.web.progress import ProgressBus
 from guppy_ics.web.routes.progress import sse_event_stream
-from fastapi.responses import StreamingResponse
 from guppy_ics.core.communications import filter_communications_for_presentation
 from guppy_ics.core.control import CancelToken
 from guppy_ics.protocols.registry import available_protocols
@@ -51,7 +51,7 @@ _oads_config = {
 
 FUNCTION_NORMALIZATION = {
     # voor PROFINET
-    "rtc1_io": "controls",
+    "rtc1_io": "cyclic I/O",
 
     # Client/server patterns
     "request": "client → server",
@@ -401,57 +401,9 @@ def filter_communications_for_ui(communications):
             selected["dst_display"] = selected.get("dst_label")
     return filtered
 
-    flows = defaultdict(list)
 
-    # Group communications into flows
-    for c in communications:
-        meta = c.get("metadata", {})
-        dst_port = meta.get("dst_port")
-
-        key = (
-            c.get("src_asset_id"),
-            c.get("dst_asset_id"),
-            dst_port,
-        )
-
-        flows[key].append(c)
-
-    filtered = []
-
-    for comms in flows.values():
-        selected = None
-
-        # 1️⃣ Prefer non-transport (application) protocols
-        for c in comms:
-            if c.get("protocol") not in TRANSPORT_PROTOCOLS:
-                selected = c
-                break
-
-        # 2️⃣ Fallback to tcp/udp
-        if not selected:
-            for c in comms:
-                if c.get("protocol") in {"tcp", "udp"}:
-                    selected = c
-                    break
-
-        if not selected:
-            continue
-
-        # ----------------------------
-        # Presentation enrichment
-        # ----------------------------
-        meta = selected.get("metadata", {})
-        if meta.get("dst_port") and selected.get("dst_ip"):
-            selected["dst_display"] = f"{selected['dst_label']} ({selected['dst_ip']})"
-        else:
-            selected["dst_display"] = selected.get("dst_label")
-
-        filtered.append(selected)
-
-    return filtered
-
-
-def build_topology_from_communications(communications, state):
+def build_topology_from_communications(communications, state, *, ethernet=False,
+                                       include_evidence=True, evidence_types=None):
     """
     Build adjacency lists (topology) from communications already filtered for UI.
     """
@@ -463,22 +415,34 @@ def build_topology_from_communications(communications, state):
 
         src_disp = asset_topology_display(src_asset)
         dst_disp = asset_topology_display(dst_asset)
+        if ethernet:
+            src_disp = _first_identifier((src_asset or {}).get("identifiers", {}), "mac") or src_disp
+            dst_disp = _first_identifier((dst_asset or {}).get("identifiers", {}), "mac") or dst_disp
 
         proto = c.get("protocol", "unknown")
         func = c.get("function")
         meta = c.get("metadata", {})
 
         label_parts = [proto]
+        if proto == "dns" and meta.get("ports"):
+            label_parts.extend(["UDP", meta["interface"], meta["vlan"]])
         if func:
             label_parts.append(func)
         if "dst_port" in meta:
-            label_parts.append(f"port {meta['dst_port']}")
+            if func == FUNCTION_NORMALIZATION["response"] and meta.get("src_port"):
+                label_parts.append(f"reply from port {meta['src_port']}")
+            else:
+                label_parts.append(f"port {meta['dst_port']}")
 
         edge_label = " / ".join(label_parts)
 
         topology.setdefault(src_disp, set()).add(f"{edge_label} → {dst_disp}")
 
+    if not include_evidence:
+        return {k: sorted(v) for k, v in topology.items()}
     for item in getattr(state, "evidence", []) or []:
+        if evidence_types is not None and item.get("type") not in evidence_types:
+            continue
         attrs = item.get("attributes", {}) or {}
         src_asset = state.assets.get(item.get("source_asset"))
         src_disp = asset_topology_display(src_asset)
@@ -584,7 +548,6 @@ def _result_template_context(request: Request, state, bus_id: str) -> dict:
     # Communications + Topology
     # -------------------------
     communications = []
-    topology = {}
 
     for comm in state.communications.values():
         c = dict(comm)
@@ -601,32 +564,12 @@ def _result_template_context(request: Request, state, bus_id: str) -> dict:
 
         communications.append(c)
 
-        # ---------
-        # Topology
-        # ---------
-        src_disp = asset_topology_display(src_asset)
-        dst_disp = asset_topology_display(dst_asset)
-
-        proto = c.get("protocol", "unknown")
-        func = c.get("function")
-        meta = c.get("metadata", {})
-
-        label_parts = [proto]
-        if func:
-            label_parts.append(func)
-        if "dst_port" in meta:
-            label_parts.append(f"port {meta['dst_port']}")
-
-        edge_label = " / ".join(label_parts)
-
-        topology.setdefault(src_disp, set()).add(
-            f"{edge_label} → {dst_disp}"
-        )
-
-    # normalize topology for Jinja
-    topology = {k: sorted(v) for k, v in topology.items()}
-    communications = filter_communications_for_ui(communications)
-    topology = build_topology_from_communications(communications, state)
+    communications = summarize_dns(filter_communications_for_ui(communications), state)
+    layers = layered_topology(communications, state, build_topology_from_communications)
+    topology = {}
+    for _, nodes in layers:
+        for source, edges in nodes.items():
+            topology.setdefault(source, []).extend(edges)
     # -------------------------
     # Render
     # -------------------------
@@ -646,9 +589,16 @@ def _result_template_context(request: Request, state, bus_id: str) -> dict:
     return {
         "request": request,
         "summary": state.summary(),
+        "capture_key": bus_id,
+        "coverage": sorted(state.coverage),
+        "session_count": len(state.sessions),
+        "session_preview": state.sessions[:100],
         "assets": assets,
         "communications": communications,
         "topology": topology,
+        "topology_layers": layers,
+        "graph": network_graph(state, communications),
+        "address_rows": list(address_rows(state)),
         "evidence": summarize_evidence(getattr(state, "evidence", []), asset_labels),
         "special_addresses": sorted(getattr(state, "special_addresses", {}).values(), key=lambda x: x.get("identifier", "")),
         "oads_status": _analysis_oads.get(bus_id),
@@ -692,26 +642,7 @@ def render_result_report_html(context: dict) -> str:
             "</tr>"
         )
 
-    comm_rows = []
-    for comm in context.get("communications", []) or []:
-        meta = comm.get("metadata", {}) or {}
-        comm_rows.append(
-            "<tr>"
-            f"<td>{html.escape(str(comm.get('protocol') or ''))}</td>"
-            f"<td>{html.escape(str(comm.get('function') or ''))}</td>"
-            f"<td>{html.escape(str(comm.get('src_label') or comm.get('src_asset_id') or ''))}</td>"
-            f"<td>{html.escape(str(comm.get('src_ip') or ''))}</td>"
-            f"<td>{html.escape(str(meta.get('src_port') or ''))}</td>"
-            f"<td>{html.escape(str(comm.get('dst_display') or comm.get('dst_label') or comm.get('dst_asset_id') or ''))}</td>"
-            f"<td>{html.escape(str(comm.get('dst_ip') or ''))}</td>"
-            f"<td>{html.escape(str(meta.get('dst_port') or ''))}</td>"
-            "</tr>"
-        )
-
-    topology_blocks = []
-    for source, edges in (context.get("topology") or {}).items():
-        edge_items = "".join(f"<li>{html.escape(str(edge))}</li>" for edge in edges)
-        topology_blocks.append(f"<li><strong>{html.escape(str(source))}</strong><ul>{edge_items}</ul></li>")
+    network_view = templates.get_template("network_view.html").render(context)
 
     evidence_rows = []
     for item in context.get("evidence", []) or []:
@@ -778,14 +709,7 @@ def render_result_report_html(context: dict) -> str:
     <h2>Assets</h2>
     <table><thead><tr><th>Asset</th><th>Role</th><th>Visibility</th><th>Protocols</th><th>Identifiers</th><th>OADS Profile</th><th>Identity Evidence</th></tr></thead><tbody>{''.join(asset_rows)}</tbody></table>
   </section>
-  <section>
-    <h2>Communications</h2>
-    <table><thead><tr><th>Protocol</th><th>Function</th><th>Source</th><th>Source IP</th><th>Source Port</th><th>Destination</th><th>Destination IP</th><th>Destination Port</th></tr></thead><tbody>{''.join(comm_rows)}</tbody></table>
-  </section>
-  <section>
-    <h2>Topology</h2>
-    <ul>{''.join(topology_blocks) if topology_blocks else '<li>No topology could be derived.</li>'}</ul>
-  </section>
+  {network_view}
   <section>
     <h2>Evidence</h2>
     <table><thead><tr><th>Protocol</th><th>Type</th><th>Source</th><th>Summary</th></tr></thead><tbody>{''.join(evidence_rows)}</tbody></table>
@@ -875,147 +799,58 @@ def cancel_upload(bus_id: str):
 
 @router.get("/upload/firewall.csv")
 def export_firewall_csv(bus_id: str):
-    """
-    Export observed TCP/UDP communications as per-host firewall rules.
-    """
+    from guppy_ics.analysis.exports import observations
     state = _analysis_results.get(bus_id)
-    if not state:
-        return {"error": "analysis not found"}
-
-    def first_ip(asset):
-        if not asset:
-            return None
-        ips = asset.get("identifiers", {}).get("ip")
-        return sorted(ips)[0] if ips else None
-
-    def asset_label(asset):
-        """
-        Derive a human-meaningful label for firewall export.
-        """
-        if not asset:
-            return None
-
-        # Station / device name
-        name = asset.get("metadata", {}).get("station_name")
-        if name:
-            return name
-
-        # Role
-        role = asset.get("role")
-        if role:
-            return role.upper()
-
-        # IP address
-        ips = asset.get("identifiers", {}).get("ip")
-        if ips:
-            return sorted(ips)[0]
-
-        # MAC address
-        macs = asset.get("identifiers", {}).get("mac")
-        if macs:
-            return sorted(macs)[0]
-
-        return asset.get("asset_id")
-
-    rows_by_host = {}
-
-    for comm in state.communications.values():
-        meta = comm.get("metadata", {})
-        src_port = meta.get("src_port")
-        dst_port = meta.get("dst_port")
-        if not src_port or not dst_port:
-            continue
-
-        src_asset = state.assets.get(comm["src_asset_id"])
-        dst_asset = state.assets.get(comm["dst_asset_id"])
-
-        # Only export rules for assets directly observed at L3
-        if (
-            not src_asset
-            or not dst_asset
-            or src_asset.get("visibility") != "observed_l3"
-            or dst_asset.get("visibility") != "observed_l3"
-        ):
-            continue
-
-        # Skip broadcast endpoints
-        if (
-            is_broadcast_identifier(src_asset.get("identifier") if src_asset else None)
-            or is_broadcast_identifier(dst_asset.get("identifier") if dst_asset else None)
-        ):
-            continue
-
-        src_ip = first_ip(src_asset)
-        dst_ip = first_ip(dst_asset)
-        if not src_ip or not dst_ip:
-            continue
-
-        src_label = asset_label(src_asset) or src_ip
-        dst_label = asset_label(dst_asset) or dst_ip
-
-        transport_proto = meta.get("transport", "tcp")
-
-        # Outbound rule
-        rows_by_host.setdefault(src_ip, []).append([
-            src_label,
-            src_ip,
-            dst_label,
-            dst_ip,
-            transport_proto,
-            src_port,
-            dst_port,
-            "outbound",
-        ])
-
-        # Inbound rule
-        rows_by_host.setdefault(dst_ip, []).append([
-            dst_label,
-            dst_ip,
-            src_label,
-            src_ip,
-            transport_proto,
-            src_port,
-            dst_port,
-            "inbound",
-        ])
+    if state is None:
+        return Response(status_code=404)
+    return Response(observations(state), media_type="text/csv", headers={
+        "Content-Disposition": "attachment; filename=observations.csv"
+    })
 
 
-    output = StringIO()
-    writer = csv.writer(output)
+@router.get("/upload/firewall_rules.csv")
+def export_host_firewall_rules(bus_id: str):
+    from guppy_ics.analysis.policy import draft_firewall_csv
+    state = _analysis_results.get(bus_id)
+    if state is None:
+        return Response(status_code=404)
+    try:
+        content = draft_firewall_csv(state)
+    except ValueError as exc:
+        return Response(str(exc), media_type="text/plain", status_code=422)
+    return Response(content, media_type="text/csv", headers={
+        "Content-Disposition": "attachment; filename=firewall_rules.csv"
+    })
 
-    header = [
-        "host_label",
-        "host_ip",
-        "peer_label",
-        "peer_ip",
-        "protocol",
-        "src_port",
-        "dst_port",
-        "direction",
-    ]
 
-    for host_ip in sorted(rows_by_host):
-        host_rows = rows_by_host[host_ip]
-        host_label = host_rows[0][0]
-
-        # Host section header (comment line)
-        writer.writerow([f"# Host: {host_label} ({host_ip})"])
-        writer.writerow(header)
-
-        for row in host_rows:
-            writer.writerow(row)
-
-        writer.writerow([])  # blank line between hosts
-
-    output.seek(0)
-
-    return StreamingResponse(
-        output,
-        media_type="text/csv",
-        headers={
-            "Content-Disposition": f"attachment; filename=firewall_rules_{bus_id}.csv"
-        },
-    )
+@router.post("/upload/policy.zip")
+def export_policy_bundle(
+    bus_id: str,
+    profile: str = Form("local"),
+    approvals: Optional[UploadFile] = File(None),
+    outbound: bool = Form(False),
+    baseline: str = Form(""),
+    validation: str = Form(""),
+):
+    from guppy_ics.analysis.bundle import bundle
+    try:
+        state = _analysis_results[bus_id]
+        other = _analysis_results[validation.strip()] if validation.strip() else None
+        bases = [_analysis_results[key] for key in baseline.split()]
+    except KeyError:
+        return Response("Unknown capture ID. Use completed uploads in this server session.", status_code=404)
+    try:
+        decisions = approvals.file.read().decode("utf8") if approvals else ""
+        files = bundle(state, profile, decisions, outbound, other, bases)
+    except (ValueError, csv.Error) as exc:
+        return Response(str(exc), media_type="text/plain", status_code=422)
+    stream = BytesIO()
+    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, content in files.items():
+            archive.writestr(name, content)
+    return Response(stream.getvalue(), media_type="application/zip", headers={
+        "Content-Disposition": "attachment; filename=guppy_policy.zip"
+    })
 
 
 @router.get("/upload/segmentation.zip")

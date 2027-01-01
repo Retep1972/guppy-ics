@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from guppy_ics.protocols.base import ProtocolPlugin
+from guppy_ics.protocols.services import modbus_function
 
 
 class ModbusPlugin(ProtocolPlugin):
@@ -28,6 +29,9 @@ class ModbusPlugin(ProtocolPlugin):
             ip = packet["IP"]
             tcp = packet["TCP"]
 
+            data = bytes(tcp.payload)
+            if not modbus_function(data):
+                return
             src_ip = ip.src
             dst_ip = ip.dst
 
@@ -75,7 +79,7 @@ class ModbusPlugin(ProtocolPlugin):
 
             state.register_asset(
                 server_ip,
-                role="plc",
+                role="modbus_server",
                 protocol=self.slug,
                 evidence_layer="l3",
             )
@@ -89,6 +93,7 @@ class ModbusPlugin(ProtocolPlugin):
                 protocol=self.slug,
                 function=direction,
                 metadata={
+                    "transport": "tcp",
                     "src_port": int(tcp.sport),
                     "dst_port": int(tcp.dport),
                 },

@@ -40,7 +40,7 @@ class ArpPlugin(ProtocolPlugin):
                     reason="arp_observed",
                 )
 
-            if is_valid_mac(arp.hwdst) and arp.hwdst:
+            if arp.op == 2 and is_valid_mac(arp.hwdst) and arp.hwdst:
                 state.link_identifiers(
                     arp.hwdst,
                     arp.pdst,

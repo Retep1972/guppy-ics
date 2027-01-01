@@ -40,7 +40,7 @@ def build_firewall_intent(
 
 def _action_for_assessment(assessment: str) -> str:
     if assessment == "EXPECTED":
-        return "ALLOW"
+        return "REVIEW"
     if assessment == "REVIEW":
         return "REVIEW"
     return "DENY-CANDIDATE"

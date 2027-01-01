@@ -19,9 +19,6 @@ class OPCUAPlugin(ProtocolPlugin):
             if not packet.haslayer("IP") or not packet.haslayer("TCP"):
                 return False
 
-            if packet["TCP"].sport in OPCUA_PORTS or packet["TCP"].dport in OPCUA_PORTS:
-                return True
-
             return _looks_like_opcua_tcp_payload(packet)
         except Exception:
             return False

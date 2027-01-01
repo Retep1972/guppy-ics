@@ -1,0 +1,34 @@
+#host_label,host_ip,peer_label,peer_ip,protocol,src_port,dst_port,direction
+# Draft from observed dependencies. Review before deployment.
+# Midstream TCP: verify 10.0.10.130 to 10.0.10.120 port 102 before deployment.
+# Midstream TCP: verify 10.0.10.230 to 10.0.10.202 port 80 before deployment.
+# Review 10.0.10.120: LLDP management MAC differs from ARP and traffic MAC.
+# Review 10.0.10.130: LLDP management MAC differs from ARP and traffic MAC.
+# Inbound: traffic coming to host_ip
+# Outbound: traffic leaving host_ip
+# dst_port: destination service port in both directions
+# src_port: blank for a variable sender port
+
+host_label,host_ip,peer_label,peer_ip,protocol,src_port,dst_port,direction
+
+# 10.0.10.1
+10.0.10.1,10.0.10.1,10.0.10.230,10.0.10.230,udp,,53,inbound
+
+# kali-ics
+kali-ics,10.0.10.109,10.0.10.254,10.0.10.254,udp,68,67,outbound
+
+# 10.0.10.120
+10.0.10.120,10.0.10.120,hmixb110d0,10.0.10.130,tcp,,102,inbound
+
+# hmixb110d0
+hmixb110d0,10.0.10.130,10.0.10.120,10.0.10.120,tcp,,102,outbound
+
+# DESKTOP-R1V90DR
+DESKTOP-R1V90DR,10.0.10.202,10.0.10.230,10.0.10.230,tcp,,80,inbound
+
+# 10.0.10.230
+10.0.10.230,10.0.10.230,10.0.10.1,10.0.10.1,udp,,53,outbound
+10.0.10.230,10.0.10.230,DESKTOP-R1V90DR,10.0.10.202,tcp,,80,outbound
+
+# 10.0.10.254
+10.0.10.254,10.0.10.254,kali-ics,10.0.10.109,udp,68,67,inbound

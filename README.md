@@ -35,7 +35,8 @@ security practitioners.
 - Automatic identity linking (MAC ↔ IP)
 - Conservative handling of broadcast, multicast, and special addresses
 - Logical topology generation
-- Firewall rule generation (CSV)
+- Stateful firewall review, approval CSVs and offline simulation
+- Local SQLite snapshots and comparisons across captures
 - Web UI (FastAPI)
 - Command Line Interface (CLI)
 
@@ -446,46 +447,119 @@ restricted data flow, and defence in depth. These concepts are compatible with
 IEC 62443 zone/conduit thinking, but this is not an IEC 62443 compliance
 checker and does not produce pass/fail compliance claims.
 
-## Firewall Rule Generation
+## Interactive topology
 
-Guppy can generate firewall intent directly from observed traffic.
+Open the topology on a completed upload or in the downloaded HTML. The diagram
+runs locally without external scripts. Choose Services, L2 Ethernet, MAC ? IP,
+L3 IP, or Devices. Filter by protocol, port, address, name or activity. Select a
+node for its evidence and peers, then focus on its links. Select the middle
+label for connection details. Reset clears filters on the selected layer.
+The static tables and lists remain available without JavaScript.
 
-Generate firewall rules as CSV:
+Devices shows **proposed multi-interface groups**. Evidence can include the same
+LLDP chassis with different ports, a DCP Identify response station name matching
+an LLDP identifier, or a management address observed on another MAC by ARP or
+DHCP ACK. A single signal is tentative. Multiple independent matching signals
+are marked corroborated. Review binding flags an existing address conflict.
+Overlapping proposals and multiple address owners suppress grouping.
+Groups stay within one capture interface and VLAN. Other observations of the
+same identifier remain separately labeled. Grouping changes neither inventory
+records nor firewall approvals. Traffic arrows do not establish physical wiring.
+
+## Firewall review and offline simulation
+
+`guppy firewall csv capture.pcap` now writes **observations.csv**. The browser's
+flow download uses the same directional format. Retire scripts that interpret
+the old CSV as permissions. Segmentation intent is advisory.
+
+### 1. Collect and compare
+
+Use one profile for each site and sensor location. Keep collectors on different
+sides of a NAT boundary separate. Each snapshot name is unique within a profile.
 
 ```bash
-guppy firewall csv capture.pcap
+guppy firewall csv production.pcap --profile cell01 --capture production --bundle initial
+guppy firewall csv maintenance.pcap --profile cell01 --capture maintenance --bundle service
+guppy firewall csv current.pcap --profile cell01 --baseline production --baseline maintenance --bundle review
 ```
 
-Default output:
+Only `--capture` writes history. The SQLite database defaults to `guppy.sqlite3`
+in the current directory. Use `--db PATH` consistently to select another file.
+Protect the database, captures, approvals and reports as sensitive inventory.
+The database contains unencrypted local snapshots. It does not store raw packets.
+Use a new or empty directory per bundle. Baselines combine observed dependencies
+and never grant permissions.
 
-```
-firewall_rules.csv
-```
+### 2. Review dependencies
 
-Custom output:
+| File | Interpretation |
+|---|---|
+| assets.csv, bindings.csv | Asset identifiers and evidence for address associations. A next-hop MAC may belong to a gateway. |
+| observations.csv | Directional flow totals including reply traffic. Timestamps are Unix seconds. |
+| sessions.csv | First packet direction, packet references, outcomes, operations, exclusions and simulation results. |
+| changes.csv | New identifiers, changed bindings, new or absent paths, repeated refusals and selected high-risk operations. |
+| firewall_review.csv | Exact dependencies eligible for a decision. Evidence references session IDs in this capture. |
+| approved_rules.csv | Stateful host rules. This file starts with a header only. |
+| summary.json | Coverage warnings, session results, unused approvals and optional validation counts. |
+
+Check the initiating host, destination, enforcement interface, VLAN, purpose and
+operational need. Verify device identities outside the capture. A port hint
+(`port:`) is weaker evidence than a decoded message header (`header:`).
+A Modbus service permit can allow both reads and writes. Enforce operation
+restrictions using appropriate application or device controls.
+
+Copy `review/firewall_review.csv` to `decisions.csv`. Preserve the original
+header and evidence values exactly, including timestamps. Edit only the last
+four columns. Leave entries at `REVIEW`, mark them `REJECT`, or supply
+`APPROVE,ops,CHG-123,2030-01-01` with a real owner, change ticket and future UTC
+expiry date. Use simple identifiers without spaces. Keep the decision file
+under change control. Guppy trusts the operator supplying it and does not
+authenticate signatures or automatically revoke deployed rules on expiration.
+
+### 3. Simulate an independent capture
 
 ```bash
-guppy firewall csv capture.pcap --out profinet_rules.csv
+guppy firewall csv current.pcap --profile cell01 --approvals decisions.csv --validate independent.pcap --bundle checked
 ```
 
-### Firewall CSV format
+Use the same original PCAP and profile that produced the review. Add
+`--outbound` for hosts with restricted egress. The client port is unconstrained.
+Return traffic relies on state tracking. Review `validation.csv` and the
+validation section of `summary.json`. Check blocked dependencies, unresolved
+sessions and unused permits. A refused attempt can match an existing permit
+even if the destination rejected it. The model describes a default-deny
+allowlist and cannot predict NAT, device rule order or existing exceptions.
 
-```csv
-source,destination,protocol,transport,src_port,dst_port,service,comment
-```
+A session-rate finding requires at least ten current eligible sessions and
+a rate at least three times the highest baseline rate for that dependency.
+Both observed session windows must span at least a minute. Check operating
+modes before interpreting this as abnormal.
 
-Example:
+The browser provides the same ZIP workflow on the result page. Enter capture
+IDs from other completed uploads for comparison and validation. Browser IDs
+are temporary. Use the CLI for persistent SQLite history.
 
-```csv
-192.168.0.10,192.168.0.20,profinet,udp,,34964,,plc → io-device
-192.168.0.5,192.168.0.10,s7comm,tcp,,102,ReadVar,hmi → plc
-```
+### Coverage and deployment limits
 
-The CSV can be:
-- Reviewed manually
-- Imported into Excel
-- Converted to firewall rules
-- Used for audits and rule diffing
+- Only complete observed TCP handshakes and matched unicast DNS or NTP exchanges
+  qualify. Generic UDP pairs, incomplete handshakes, refusals, ambiguous bindings,
+  multicast and control traffic remain available for investigation. The idle
+  thresholds are 3600 seconds for TCP and 30 seconds for UDP.
+- VLAN and interface context come from the capture. Missing metadata appears as
+  `untagged` or `unknown`. Do not combine overlapping networks without known
+  sensor context. The legacy inventory still indexes addresses globally within
+  a capture. Review per-interface bindings and session evidence separately.
+- Message inspection is packet-local. Selected headers include EtherNet/IP
+  encapsulation and CIP service codes, Modbus, SSH, SMB, MQTT and BACnet.
+  There is no general stream reassembly or encrypted payload inspection.
+- Truncated packets, IP fragments, cancelled or limited analysis, transport parse
+  errors and timestamp disorder block approval. The optional evidence cap does
+  not truncate the separate flow ledger. Unsupported IP protocols remain
+  unresolved. Inspect non-IP dependencies such as PROFINET in the device and
+  segmentation reports. Capture loss upstream of Guppy may be invisible.
+- Test startup, production, failover, maintenance and recovery separately.
+  Validate target-specific translation, logging and rollback before enforcement.
+  The CSV is vendor-neutral. Guppy does not install rules.
 
 ---
 

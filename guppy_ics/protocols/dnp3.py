@@ -30,6 +30,9 @@ class DNP3Plugin(ProtocolPlugin):
             ip = packet["IP"]
             udp = packet["UDP"]
 
+            data = bytes(udp.payload)
+            if len(data) < 10 or data[:2] != bytes((5, 100)):
+                return
             src_ip = ip.src
             dst_ip = ip.dst
 

@@ -12,8 +12,7 @@ def main():
 
     # Skip menu if arguments are provided
     if len(sys.argv) > 1:
-        _start_cli(sys.argv[1:])
-        return
+        return _start_cli(sys.argv[1:])
 
     print()
     print("Guppy ICS")
@@ -65,6 +64,6 @@ def _start_cli(args):
     if not args:
         args = ["--help"]
 
-    cli_main(args)
+    return cli_main(args)
 
 

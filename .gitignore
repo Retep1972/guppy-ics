@@ -7,4 +7,10 @@ __pycache__/
 .vscode/
 uploaded_pcaps/
 guppy_ics.egg-info/
-tests/
+tests/*
+!tests/test_flow_policy.py
+!tests/test_device_graph.py
+!tests/test_evidence_extraction.py
+*.sqlite3
+*.sqlite3-*
+guppy_result_*.html

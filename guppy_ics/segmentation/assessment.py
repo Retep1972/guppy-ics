@@ -65,16 +65,16 @@ def assess_segmentation(state: Any) -> SegmentationAssessment:
 def build_communication_recommendations(
     relationships: List[CommunicationRelationship],
 ) -> List[CommunicationRecommendation]:
-    grouped: Dict[Tuple[str, str, str, str], List[CommunicationRelationship]] = defaultdict(list)
+    grouped: Dict[Tuple[str, str, str, str, str, int], List[CommunicationRelationship]] = defaultdict(list)
     for rel in relationships:
         if not rel.source_segment or not rel.destination_segment:
             continue
         assessment, recommendation = relationship_assessment(rel)
-        key = (rel.source_segment, rel.destination_segment, rel.protocol, assessment)
+        key = (rel.source_segment, rel.destination_segment, rel.protocol, assessment, rel.transport or "", rel.destination_port or 0)
         grouped[key].append(rel)
 
     recommendations: List[CommunicationRecommendation] = []
-    for (src, dst, protocol, assessment), rels in sorted(grouped.items()):
+    for (src, dst, protocol, assessment, _, _), rels in sorted(grouped.items()):
         _, recommendation = relationship_assessment(rels[0])
         evidence = [
             AssessmentEvidence(

@@ -30,6 +30,8 @@ class SNMPPlugin(ProtocolPlugin):
             ip = packet["IP"]
             udp = packet["UDP"]
 
+            if not packet.haslayer("SNMP"):
+                return
             src_ip = ip.src
             dst_ip = ip.dst
 

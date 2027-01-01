@@ -78,7 +78,9 @@ def _process_dhcp(packet, state) -> None:
     asset_id = None
     if mac and is_valid_mac(mac):
         asset_id = state.register_asset(mac, protocol="dhcp", evidence_layer="l2")
-        for ip_value, reason in ((yiaddr, "dhcp_yiaddr"), (requested_ip, "dhcp_requested_ip"), (ciaddr, "dhcp_ciaddr")):
+        acknowledged = str(options.get("message-type")).lower() in {"ack", "5"}
+        offered = "dhcp_yiaddr" if acknowledged else "dhcp_offer"
+        for ip_value, reason in ((yiaddr, offered), (requested_ip, "dhcp_requested_ip"), (ciaddr, "dhcp_ciaddr")):
             if ip_value and ip_value != "0.0.0.0":
                 asset_id = state.link_identifiers(mac, str(ip_value), protocol="dhcp", reason=reason)
 

@@ -46,7 +46,7 @@ class ProfinetPlugin(ProtocolPlugin):
                     # RTC1 or DCP frame IDs
                     if (
                         0x8000 <= frame_id <= 0xBFFF
-                        or frame_id in (0xFEFE, 0xFEFD)
+                        or frame_id in (0xFEFE, 0xFEFD, 0xFEFF)
                     ):
                         return True
 
@@ -93,6 +93,9 @@ class ProfinetPlugin(ProtocolPlugin):
             # -------------------------------------------------
             # RTC1 cyclic IO
             if 0x8000 <= frame_id <= 0xBFFF:
+                if not packet.haslayer("IP"):
+                    key = (*state.network_context, packet.src, packet.dst, self.slug, "Cyclic I/O")
+                    state.ethernet_paths[key] = state.ethernet_paths.get(key, 0) + 1
                 state.register_asset(
                     packet.src,
                     protocol=self.slug,
@@ -117,7 +120,7 @@ class ProfinetPlugin(ProtocolPlugin):
             # -----------------------------------------
             # DCP Identify / Set (0xFEFE / 0xFEFD)
             # -----------------------------------------
-            if frame_id not in (0xFEFE, 0xFEFD):
+            if frame_id not in (0xFEFE, 0xFEFD, 0xFEFF):
                 return
 
             # FrameID(2), service_id(1), service_type(1), xid(4),
@@ -142,7 +145,7 @@ class ProfinetPlugin(ProtocolPlugin):
                     and suboption == DCP_SUBOPTION_STATION_NAME
                 ):
                     try:
-                        station_name = data.rstrip(b"\x00").decode(
+                        station_name = (data[2:] if payload[3] == 1 else data).rstrip(b"\x00").decode(
                             "ascii", errors="ignore"
                         )
                     except Exception:
@@ -155,6 +158,9 @@ class ProfinetPlugin(ProtocolPlugin):
             metadata = {}
             if station_name:
                 metadata["station_name"] = station_name
+                if not packet.haslayer("IP") and payload[2:4] == bytes((5, 1)):
+                    state.interface_facts.add((*state.network_context, src_id, "profinet",
+                                               "station_name", station_name))
 
             state.register_asset(
                 src_id,

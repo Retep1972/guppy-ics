@@ -9,6 +9,43 @@
     <h2>Summary</h2>
     <pre>{{ summary }}</pre>
 
+    <h2>Firewall review</h2>
+    <p>Capture ID <code>{{ capture_key }}</code> &middot; {{ session_count }} sessions</p>
+    {% if coverage %}<p role="alert">Coverage warnings &mdash; {{ coverage|join(', ') }}</p>{% endif %}
+    <details>
+        <summary>Session evidence (first 100)</summary>
+        <div style="overflow:auto">
+        <table>
+            <thead><tr><th>VLAN</th><th>First source</th><th>First destination</th>
+                <th>Transport</th><th>Outcome</th><th>Evidence</th></tr></thead>
+            <tbody>{% for s in session_preview %}
+                <tr><td>{{ s.vlan }}</td><td>{{ s.src_ip }} ({{ s.src_port }})</td>
+                    <td>{{ s.dst_ip }} ({{ s.dst_port }})</td><td>{{ s.transport }}</td>
+                    <td>{{ s.outcome }}</td><td>{{ s.services|sort|join(', ') }} {{ s.operations|sort|join(', ') }}</td></tr>
+            {% endfor %}</tbody>
+        </table>
+        </div>
+    </details>
+    <p><a class="action-button" href="/upload/firewall_rules.csv?bus_id={{ capture_key|urlencode }}">Download firewall_rules.csv for Ansible</a></p>
+    <p>Review this draft before deploying. It includes both directions for eligible connections,
+       grouped by host. Check that the labels match your inventory and remove unmanaged hosts.
+       Check the CSV comments for midstream services and differing LLDP management addresses.</p>
+    <details>
+    <summary>Advanced review and simulation (ZIP)</summary>
+    <p>Review firewall_review.csv offline. Mark rows APPROVE with an owner, ticket and future
+       expiry date to include an approved firewall_rules.csv in the ZIP.</p>
+    <form method="post" enctype="multipart/form-data" action="/upload/policy.zip?bus_id={{ capture_key|urlencode }}">
+        <p><label>Site and sensor profile <input name="profile" value="local" required></label></p>
+        <p><label>Trusted review CSV (optional) <input type="file" name="approvals" accept=".csv"></label></p>
+        <p><label>Baseline capture IDs, separated by spaces <input name="baseline"></label></p>
+        <p><label>Validation capture ID <input name="validation"></label></p>
+        <p><label><input type="checkbox" name="outbound" value="true"> Include outbound permits</label></p>
+        <button type="submit">Download policy and simulation (ZIP)</button>
+    </form>
+    <p>Use capture IDs from completed uploads in this server session. Simulation is offline.
+       Verify coverage and effective firewall settings before deployment.</p>
+    </details>
+
     {% if oads_status %}
         <h2>OADS</h2>
         <p>
@@ -231,71 +268,14 @@
     </details>
     {% endif %}
 
-    <h3>Communications</h3>
-    <ul class="comm-list">
-    {% for comm in communications %}
-        <li class="comm-item">
-            <span class="badge badge-{{ comm.protocol }}">
-                {{ comm.protocol }}
-            </span>
-
-            {% if comm.function %}
-                <span class="badge badge-function">
-                    {{ comm.function }}
-                </span>
-            {% endif %}
-            
-            {% if comm.metadata and comm.metadata.snmp_version %}
-                <span class="badge badge-snmp">
-                    SNMP {{ comm.metadata.snmp_version | upper }}
-                </span>
-            {% endif %}
-
-            <br>
-            {{ comm.src_label }}
-            {% if comm.metadata and comm.metadata.src_port is defined and comm.src_ip %}
-                <span class="muted">
-                    (IP: {{ comm.src_ip }} | port: {{ comm.metadata.src_port }})
-                </span>
-            {% endif %} 
-            
-            → 
-            
-            {{ comm.dst_display or comm.dst_label }}
-            {% if comm.metadata and comm.metadata.dst_port is defined and comm.dst_ip %}
-                <span class="muted">
-                    (IP: {{ comm.dst_ip }} | port: {{ comm.metadata.dst_port }})
-                </span>
-            {% endif %}
-        </li>
-    {% endfor %}
-    </ul>
-
-    <h3>Topology</h3>
-
-    {% if topology %}
-    <ul class="topology-tree">
-    {% for src, edges in topology.items() %}
-        <li class="topology-node">
-            <span class="topology-root">{{ src }}</span>
-            <ul>
-            {% for edge in edges %}
-                <li class="topology-edge">{{ edge }}</li>
-            {% endfor %}
-            </ul>
-        </li>
-    {% endfor %}
-    </ul>
-    {% else %}
-    <p><em>No communications detected.</em></p>
-    {% endif %}
+    {% include "network_view.html" %}
 
     <p>
         <a href="/upload">⬅ Upload another PCAP</a>
     </p>
     <p>
         <a href="/upload/firewall.csv?bus_id={{ request.query_params.bus_id }}">
-            ⬇ Download firewall rules (CSV)
+            ⬇ Download observed flows (CSV)
         </a>
     </p>
     <p>

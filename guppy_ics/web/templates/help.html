@@ -136,24 +136,36 @@ Absence of events does not imply absence of risk.
 
 <hr>
 
-<h3>📄 Firewall Rule Export (CSV)</h3>
-<p>
-Guppy ICS can generate firewall rules based on observed IP-based communications.
-</p>
+<h3>📄 Interactive topology</h3>
+<p>Choose a layer, filter by protocol or search for an address, service port or
+device name. Select an endpoint to see evidence and focus on its connections.
+Select a link label to inspect both ends. Reset clears the current filters.
+These controls also work offline in the exported HTML.</p>
+<p>The Devices count covers proposed multi-interface groups. Check LLDP chassis
+and port IDs, station names, and ARP or DHCP observations before accepting a
+match. Review binding flags a conflict. The graph preserves the original
+identities used for policy decisions.</p>
 
-<ul>
-    <li>Includes both <strong>TCP</strong> and <strong>UDP</strong> traffic</li>
-    <li>Only includes assets directly <strong>observed at IP level</strong></li>
-    <li>Uses observed source/destination IPs and ports</li>
-    <li>Excludes Layer-2-only protocols and inferred assets</li>
-</ul>
-
-<p class="muted">
-The firewall CSV represents what was observed in the PCAP.
-It does not include assumed, inferred, or unseen communication paths.
-Always validate rules in a test environment before deployment.
-</p>
-
+<h3>Firewall review and offline simulation</h3>
+<p>Download a policy ZIP from the result page. Inspect assets, address bindings,
+directional flows, session outcomes and changes. The first source may be a
+responder when a capture starts midstream. Port labels are hints.</p>
+<ol>
+    <li>Choose a site and sensor profile. Enter previous capture IDs to compare
+    completed uploads. Use the CLI for persistent SQLite snapshots.</li>
+    <li>Copy firewall_review.csv. Preserve all evidence columns. Set decision to
+    REVIEW, REJECT or APPROVE. Each approval requires owner, ticket and expires
+    (a future UTC date in YYYY-MM-DD format).</li>
+    <li>Submit the trusted CSV on the original result page with the same profile.
+    Supply a separate validation capture ID to test independent traffic.</li>
+    <li>Inspect approved_rules.csv, sessions.csv, validation.csv and summary.json.
+    Check blocked and unresolved sessions, unused permits and coverage warnings.</li>
+</ol>
+<p>Only established TCP and matched DNS or NTP exchanges can be reviewed for
+approval. Check other traffic manually, including multicast, ICMP and Layer 2.
+The model assumes stateful replies and default deny. It cannot reproduce
+existing device rules or NAT. Verify engineering requirements and test rollback
+before applying any translated policy. Guppy does not install rules.</p>
 <hr>
 
 <h3>Segmentation Assessment</h3>
@@ -174,7 +186,7 @@ between those segments.
     <li><strong>Candidate segments</strong>: Inferred functional groups such as process control, engineering, operations, OT services, video surveillance, operational audio, network management, enterprise IT, external, and unknown assets.</li>
     <li><strong>Communication matrix</strong>: Observed paths between candidate segments, grouped by protocol and assessment.</li>
     <li><strong>Segmentation findings</strong>: Explainable findings for risky, critical, or review-worthy cross-segment traffic.</li>
-    <li><strong>Recommended communication policy</strong>: Vendor-neutral firewall intent using actions such as ALLOW, REVIEW, and DENY-CANDIDATE.</li>
+    <li><strong>Recommended communication policy</strong>: Vendor-neutral firewall intent using REVIEW and DENY-CANDIDATE actions.</li>
 </ul>
 
 <p>

@@ -474,15 +474,39 @@ def _process_igmp(packet, state, memberships: dict) -> None:
     if len(raw) < 8:
         return
     igmp_type = raw[0]
+    if igmp_type == 0x22:
+        # IGMPv3 stores a record count here, followed by variable-size records.
+        offset = 8
+        for _ in range(int.from_bytes(raw[6:8], "big")):
+            if offset + 8 > len(raw):
+                return
+            record, aux = raw[offset:offset+2]
+            sources = int.from_bytes(raw[offset+2:offset+4], "big")
+            group = ".".join(str(part) for part in raw[offset+4:offset+8])
+            offset += 8 + 4 * (sources + aux)
+            if offset > len(raw):
+                return
+            if record in (1, 3) and not sources:
+                event = "leave_group"
+            elif record in (1, 2, 3, 4):
+                event = "membership_report_v3"
+            else:
+                event = "source_filter_update"
+            _record_igmp(packet, state, group, event, "v3")
+        return
     group = ".".join(str(part) for part in raw[4:8])
     event = {
         0x11: "membership_query",
         0x12: "membership_report",
         0x16: "membership_report",
         0x17: "leave_group",
-        0x22: "membership_report_v3",
     }.get(igmp_type, f"type_{igmp_type:02x}")
-    version = "v3" if igmp_type == 0x22 else "v2" if igmp_type in {0x16, 0x17} else "v1_or_v2"
+    version = "v2" if igmp_type in {0x16, 0x17} else "v1_or_v2"
+    _record_igmp(packet, state, group, event, version)
+
+
+def _record_igmp(packet, state, group, event, version):
+    ip = packet[IP]
     src_asset = _link_l2_l3(packet, state, str(ip.src), "igmp")
     if group != "0.0.0.0":
         state.register_special_address(group)

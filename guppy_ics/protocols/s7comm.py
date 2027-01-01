@@ -26,6 +26,9 @@ class S7CommPlugin(ProtocolPlugin):
             src_ip = ip.src
             dst_ip = ip.dst
 
+            data = bytes(tcp.payload)
+            if len(data) < 10 or data[:2] != bytes((3, 0)) or data[7] not in (50, 114):
+                return
             # Role heuristic
             if tcp.dport == 102:
                 client = src_ip

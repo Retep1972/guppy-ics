@@ -44,6 +44,7 @@ def analyze_source(
     for pkt in source.packets():
         #print(pkt.summary())
         if cancel_token and cancel_token.is_cancelled():
+            state.coverage.add("cancelled")
             break
 
         dispatcher.dispatch(pkt, state)
@@ -55,6 +56,8 @@ def analyze_source(
     if progress_cb:
         progress_cb(packet_count)
 
+    if getattr(source, "limit", None) and packet_count >= source.limit:
+        state.coverage.add("packet_limit")
     state.finalize_asset_visibility()
     #for a in state.assets.values():
         #print(a["identifiers"], a["visibility"], a["protocols"])

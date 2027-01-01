@@ -1,4 +1,5 @@
 import uuid
+import re
 from typing import Dict, Any, Optional
 from guppy_ics.core.addressing import classify_ip_address
 from guppy_ics.protocols.mac_helper import is_valid_mac
@@ -19,7 +20,18 @@ class AnalysisState:
         # identifier (IP, MAC, etc.) -> asset_id
         self.asset_index: Dict[str, str] = {}
 
-        # (src_id, dst_id, protocol, function) -> comm dict
+        self.flows = {}
+        self.sessions = []
+        self.active_sessions = {}
+        self.bindings = {}
+        # Separate from asset identity and policy. Keyed by wire address and capture scope.
+        self.interface_facts = set()
+        self.ethernet_paths = {}
+        self.conflicts = set()
+        self.network_context = ("unknown", "untagged")
+        self.packet_time = None
+        self.packet_number = 0
+        self.coverage = set()
         self.communications: Dict[tuple, Dict[str, Any]] = {}
 
         # optional protocol-level events
@@ -134,7 +146,8 @@ class AnalysisState:
         if src_id == INVALID_ASSET or dst_id == INVALID_ASSET:
             return
 
-        key = (src_id, dst_id, protocol, function)
+        ports = tuple((metadata or {}).get(k) for k in ("transport", "src_port", "dst_port"))
+        key = (src_id, dst_id, protocol, function, *ports)
 
         if key not in self.communications:
             self.communications[key] = {
@@ -177,6 +190,7 @@ class AnalysisState:
         timestamp: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         if len(self.evidence) >= MAX_EVIDENCE:
+            self.coverage.add("evidence_limit")
             return None
 
         entry = {
@@ -213,6 +227,22 @@ class AnalysisState:
         reason: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> str:
+        if reason in {"l2_l3_observed", "ipv6_observed"} and not is_valid_mac(a):
+            return self.register_asset(b, protocol=protocol, evidence_layer="l3")
+        if self._infer_identifier_type(b) == "mac":
+            a, b = b, a
+        if is_valid_mac(a) and self._infer_identifier_type(b) in {"ip", "ipv6"}:
+            binding = (*self.network_context, a, b, reason)
+            record = self.bindings.setdefault(binding, {
+                "first": self.packet_time, "last": self.packet_time, "count": 0,
+            })
+            record["last"] = self.packet_time
+            record["count"] += 1
+            if reason in {"l2_l3_observed", "ipv6_observed"}:
+                self.register_asset(a, evidence_layer="l2")
+                return self.register_asset(b, protocol=protocol, evidence_layer="l3")
+            if reason in {"dhcp_requested_ip", "dhcp_offer"}:
+                return self.register_asset(a, protocol=protocol, evidence_layer="l2")
         a_id = self.asset_index.get(a) or self.register_asset(a, protocol=protocol)
         b_id = self.asset_index.get(b) or self.register_asset(b, protocol=protocol)
 
@@ -235,16 +265,12 @@ class AnalysisState:
         if b_type == "mac" and not is_valid_mac(b):
             return b_id
 
-        # Prevent MACs from absorbing many unrelated IPs
-        # (routers, gateways, NAT, proxies)
-        if a_type == "mac" and b_type == "ip":
-            existing_ips = self.assets[a_id].get("identifiers", {}).get("ip", set())
-            if len(existing_ips) >= 2:
-                return a_id
-
-        if b_type == "mac" and a_type == "ip":
-            existing_ips = self.assets[b_id].get("identifiers", {}).get("ip", set())
-            if len(existing_ips) >= 2:
+        # A conflicting ARP or lease must never join two different hosts.
+        if a_type == "mac" and b_type in {"ip", "ipv6"}:
+            addresses = self.assets[a_id]["identifiers"].get(b_type, set())
+            macs = self.assets[b_id]["identifiers"].get("mac", set())
+            if (addresses and b not in addresses) or (macs and a not in macs):
+                self.conflicts.update({b, *addresses})
                 return b_id
 
         # Prefer MAC as canonical anchor
@@ -303,10 +329,10 @@ class AnalysisState:
 
         # Rewrite communications
         new_comms: Dict[tuple, Dict[str, Any]] = {}
-        for (src, dst, proto, func), comm in self.communications.items():
+        for (src, dst, *service), comm in self.communications.items():
             new_src = keep_id if src == drop_id else src
             new_dst = keep_id if dst == drop_id else dst
-            key = (new_src, new_dst, proto, func)
+            key = (new_src, new_dst, *service)
 
             if key not in new_comms:
                 comm["src_asset_id"] = new_src
@@ -318,6 +344,10 @@ class AnalysisState:
 
         self.communications = new_comms
 
+        for event in self.evidence:
+            for field in ("source_asset", "destination_asset"):
+                if event[field] == drop_id:
+                    event[field] = keep_id
         del self.assets[drop_id]
         return keep_id
 
@@ -357,7 +387,7 @@ class AnalysisState:
 
     def _infer_identifier_type(self, identifier: str) -> str:
         # MAC address
-        if ":" in identifier and len(identifier.split(":")) == 6:
+        if re.fullmatch(r"(?:[a-fA-F0-9]{2}:){5}[a-fA-F0-9]{2}", identifier):
             return "mac"
 
         # IPv4

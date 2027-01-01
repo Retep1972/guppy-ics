@@ -31,6 +31,9 @@ class IEC104Plugin(ProtocolPlugin):
             ip = packet["IP"]
             tcp = packet["TCP"]
 
+            data = bytes(tcp.payload)
+            if len(data) < 6 or data[0] != 104 or not 4 <= data[1] <= len(data) - 2:
+                return
             src_ip = ip.src
             dst_ip = ip.dst
 

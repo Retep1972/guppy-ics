@@ -1,0 +1,211 @@
+<section id="g-map" hidden aria-label="Interactive network topology">
+<style>
+#g-map{--ink:#d7f0e8;--dim:#98bfb3;--line:#29483f;--accent:#78ffc1;--bg:#0b1c19;
+  background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:14px;
+  overflow:hidden;margin:16px 0 30px;font:14px/1.5 system-ui,sans-serif;color-scheme:dark}
+#g-map *{box-sizing:border-box}
+#g-map button,#g-map input,#g-map select{margin:0;border:1px solid var(--line);border-radius:7px;
+  background:#102a25;color:var(--ink);padding:8px 12px;font:inherit;width:auto;cursor:pointer}
+#g-map input{flex:1;min-width:160px;cursor:text}
+#g-map button:hover,#g-map button:focus-visible,#g-map [aria-pressed=true]{color:var(--accent);border-color:var(--accent);background:#143c31}
+#g-map button:disabled{opacity:.45;cursor:default}
+#g-map .gm-bar{display:flex;flex-wrap:wrap;gap:8px;padding:14px 16px;align-items:center}
+#g-map .gm-tabs{padding-bottom:0}
+#g-map .gm-tabs button{font-weight:600}
+#g-map .gm-tabs small{margin-left:9px;color:var(--dim);font:12px monospace}
+#g-map .gm-main{display:grid;grid-template-columns:minmax(0,1fr) 276px;border-block:1px solid var(--line)}
+#g-map .gm-scroll{overflow:auto;background:radial-gradient(#224138 0.9px,transparent 1px) 0 0/19px 19px,#081713}
+#g-map .gm-canvas{position:relative;min-width:680px}
+#g-map svg{position:absolute;width:100%;height:100%;inset:0;pointer-events:none}
+#g-map .gm-caption{position:absolute;top:15px;text-align:center;width:30%;font:600 11px system-ui;letter-spacing:1.6px;color:var(--dim);text-transform:uppercase}
+#g-map .gm-node,#g-map .gm-edge{position:absolute;transform:translateY(-50%);padding:8px;width:29%;font:600 13px/1.5 Consolas,monospace;text-align:left;overflow:hidden}
+#g-map .gm-node{border-left:3px solid #61d9c0}
+#g-map .gm-node.gm-right{border-left-color:#87bdf9}
+#g-map .gm-edge{width:26%;left:37%;background:#10241f;color:#a6e2d4;border-radius:20px;text-align:center;font-size:12px;padding:5px}
+#g-map .gm-node span,#g-map .gm-edge span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#g-map .gm-sub{font:12px/1.5 system-ui;color:var(--dim)}
+#g-map .gm-faded{opacity:.35}
+#g-map .gm-info{border-left:1px solid var(--line);padding:17px;max-height:680px;overflow:auto;overflow-wrap:anywhere}
+#g-map .gm-info h4{margin:6px 0 12px;color:var(--ink);font:600 16px/1.4 Consolas,monospace}
+#g-map .gm-info p{margin:8px 0 12px;color:var(--dim)}
+#g-map .gm-info li{margin:6px 0}
+#g-map .gm-info ul{padding-left:17px}
+#g-map .gm-info button{display:block;font:13px/1.4 system-ui;width:100%;text-align:left;margin:6px 0}
+#g-map .gm-overline{font-size:11px;letter-spacing:1.4px;color:var(--accent);text-transform:uppercase}
+#g-map .gm-foot{font-size:13px;color:var(--dim)}
+#g-map .gm-status{flex:1}
+@media(max-width:1060px){ #g-map .gm-main{grid-template-columns:minmax(0,1fr)}#g-map .gm-info{border-top:1px solid var(--line);border-left:none;max-height:300px}}
+@media print{ #g-map{display:none}}
+</style>
+<div class="gm-bar gm-tabs" role="group" aria-label="Topology layer"></div>
+<div class="gm-bar">
+  <input type="search" aria-label="Filter connections" placeholder="Find an IP, MAC, device, port or activity">
+  <select aria-label="Protocol or evidence type"></select>
+  <button type="button" class="gm-reset">Reset</button>
+</div>
+<div class="gm-main">
+  <div class="gm-scroll"><div class="gm-canvas"></div></div>
+  <aside class="gm-info" aria-live="polite"></aside>
+</div>
+<div class="gm-bar gm-foot"><span class="gm-status" role="status"></span>
+  <button class="gm-prev" type="button">Previous</button><button class="gm-next" type="button">Next</button>
+</div>
+<script type="application/json" id="g-map-data">{{ graph | tojson }}</script>
+<script>
+(() => {
+  const root = document.getElementById('g-map');
+  const get = selector => root.querySelector(selector);
+  const {nodes, links} = JSON.parse(get('#g-map-data').textContent);
+  const canvas = get('.gm-canvas'), info = get('.gm-info');
+  const query = get('input'), protocol = get('select'), pageSize = 10;
+  const layers = {
+    Services: ['Services','Source','Destination','Select a service to see its direction, port and activity. DNS source ports are available in Communications.'],
+    Ethernet: ['L2 · Ethernet','Source MAC','Destination MAC','Observed Ethernet conversations. Tag 0 indicates priority tagging, not a separate VLAN.'],
+    Bindings: ['MAC ↔ IP','MAC address','IP address','These lines show address evidence. A next hop may be a gateway. Management addresses can differ from traffic interfaces.'],
+    IP: ['L3 · IP','Source IP','Destination / group','Directed packet totals by transport. IGMP reports also identify group membership.'],
+    Devices: ['Devices','Proposed device','Interface MAC','These groups are hypotheses. Review each interface and its evidence. Grouping never changes firewall permissions.']
+  };
+  const make = (parent, tag, text, cls) => {
+    const el = document.createElement(tag);
+    if (text !== undefined) el.textContent = text;
+    if (cls) el.className = cls;
+    parent.append(el);
+    return el;
+  };
+  const button = (parent, label, action, cls) => {
+    const el = make(parent,'button',label,cls);
+    el.type='button'; el.onclick=action;
+    return el;
+  };
+  const byLayer = {};
+  const labels = new Map();
+  for (const [id,n] of Object.entries(nodes)) {
+    if (!labels.has(n.label)) labels.set(n.label,[]);
+    labels.get(n.label).push(id);
+  }
+  for (const key of Object.keys(layers)) {
+    byLayer[key] = links.filter(e => e.layer === key).sort((a,b) =>
+      nodes[a.src].label.localeCompare(nodes[b.src].label) || nodes[a.dst].label.localeCompare(nodes[b.dst].label));
+    const tab = button(get('.gm-tabs'),layers[key][0],() => choose(key));
+    tab.dataset.layer=key;
+    make(tab,'small',key==='Devices'?new Set(byLayer[key].map(e=>e.src)).size:byLayer[key].length);
+  }
+  const initial = Object.keys(layers).find(key=>byLayer[key].length) || 'Services';
+  let layer, page, selected, focused;
+  function choose(key) {
+    layer=key; page=0; selected=focused=null; query.value='';
+    get('.gm-tabs').querySelectorAll('button').forEach(t=>t.setAttribute('aria-pressed',String(t.dataset.layer===key)));
+    protocol.replaceChildren(new Option(key==='Bindings'?'All evidence':'All protocols',''));
+    for (const p of [...new Set(byLayer[key].map(e=>e.protocol))].sort()) protocol.add(new Option(p,p));
+    render();
+  }
+  function inspect(rows) {
+    info.replaceChildren();
+    info.scrollTop=0;
+    make(info,'div',layers[layer][0],'gm-overline');
+    if (!selected) {
+      make(info,'h4','Explore a connection');
+      make(info,'p',layers[layer][3]);
+      make(info,'p','Select an endpoint to expand its evidence and peers. Select the middle label for connection details.');
+      if (focused) button(info,'Show all endpoints',()=>choose(layer));
+      return;
+    }
+    const ids = typeof selected==='string' ? [selected] : [selected.src,selected.dst];
+    if (ids.length===2) {
+      make(info,'h4',selected.protocol + (selected.port?' / '+selected.port:''));
+      make(info,'p',selected.detail);
+    }
+    for (const id of ids) {
+      const n = nodes[id];
+      make(info,'h4',n.label);
+      make(info,'p',n.scope);
+      const facts = make(info,'ul');
+      for (const fact of n.facts) make(facts,'li',fact);
+      for (const other of labels.get(n.label)) {
+        const alt = nodes[other];
+        if (other===id || !alt.facts.length || n.kind!=='address' || alt.kind!=='address') continue;
+        const more = make(info,'details');
+        make(more,'summary','Same address · '+alt.scope);
+        for (const fact of alt.facts) make(more,'p',fact);
+      }
+      const related = byLayer[layer].filter(e=>e.src===id || e.dst===id);
+      button(info,focused===id?'Clear endpoint filter':'Focus on '+related.length+' links',()=>{
+        focused=focused===id?null:id; page=0; query.value='';protocol.value='';selected=null;render();
+      });
+      if (ids.length===1) {
+        make(info,'p','Connections in this view');
+        for (const e of rows.filter(e=>e.src===id || e.dst===id).slice(0,40)) {
+          button(info,(e.src===id?'→ ':'← ')+nodes[e.src===id?e.dst:e.src].label+' · '+e.protocol,()=>{
+            selected=e;page=Math.floor(rows.indexOf(e)/pageSize);render();
+          });
+        }
+      }
+    }
+    button(info,'Close details',()=>{selected=null;render();});
+  }
+  function render() {
+    const term = query.value.trim().toLowerCase();
+    const rows = byLayer[layer].filter(e=>{
+      if (focused && focused!==e.src && focused!==e.dst) return false;
+      if (protocol.value && e.protocol!==protocol.value) return false;
+      const a=nodes[e.src], b=nodes[e.dst];
+      return !term || [a.label,b.label,a.scope,b.scope,e.protocol,e.port,e.detail,...a.facts,...b.facts]
+        .some(v=>String(v).toLowerCase().includes(term));
+    });
+    const start=page*pageSize, visible=rows.slice(start,start+pageSize);
+    get('.gm-status').textContent=rows.length ? (start+1)+'–'+(start+visible.length)+' of '+rows.length+' links' : 'No matching links';
+    get('.gm-prev').disabled=!page;get('.gm-next').disabled=start+pageSize>=rows.length;
+    canvas.replaceChildren();
+    const height=Math.max(280,visible.length*74+52);
+    canvas.style.height=height+'px';
+    if (!visible.length) {
+      make(canvas,'p',byLayer[layer].length?'Try another filter.':'No evidence for this layer in this capture.','gm-bar');
+      inspect(rows);return;
+    }
+    const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+    svg.setAttribute('viewBox','0 0 1000 '+height);svg.setAttribute('preserveAspectRatio','none');
+    canvas.append(svg);
+    const y=(i,n)=>36+(height-36)*(i+0.5)/n;
+    const active=e=>!selected || selected===e || selected===e.src || selected===e.dst;
+    for (const side of ['src','dst']) {
+      const right=side==='dst';
+      const ids=[...new Set(visible.map(e=>e[side]))];
+      make(canvas,'div',layers[layer][right?2:1],'gm-caption').style.left=right?'68%':'2%';
+      ids.forEach((id,i)=>{
+        const n=nodes[id];
+        const card=button(canvas,'',()=>{selected=selected===id?null:id;render();},'gm-node'+(right?' gm-right':''));
+        card.style.left=right?'69%':'2%';card.style.top=y(i,ids.length)+'px';
+        card.setAttribute('aria-pressed',String(selected===id));
+        if (!visible.some(e=>e[side]===id && active(e))) card.classList.add('gm-faded');
+        make(card,'span',n.label);
+        const sub=n.scope==='unspecified / unspecified'?'View evidence':n.scope;
+        make(card,'span',sub,'gm-sub');card.title=n.label+' · '+sub;
+      });
+      visible.forEach((e,i)=>{
+        const p=document.createElementNS(svg.namespaceURI,'path');
+        const a=y(ids.indexOf(e[side]),ids.length), b=y(i,visible.length);
+        const d=right?'M630 '+b+' C660 '+b+' 660 '+a+' 690 '+a:'M310 '+a+' C340 '+a+' 340 '+b+' 370 '+b;
+        p.setAttribute('d',d+(right && !['Devices','Bindings'].includes(layer)?' m-8 -4 l8 4 -8 4':''));
+        p.setAttribute('stroke',active(e)?(selected?'#82ffca':'#45897b'):'#1c3932');
+        p.setAttribute('stroke-width',active(e)?2:1);p.setAttribute('fill','none');svg.append(p);
+      });
+    }
+    visible.forEach((e,i)=>{
+      const tag=button(canvas,'',()=>{selected=selected===e?null:e;render();},'gm-edge');
+      tag.style.top=y(i,visible.length)+'px';
+      tag.setAttribute('aria-pressed',String(selected===e));
+      if (!active(e)) tag.classList.add('gm-faded');
+      make(tag,'span',e.protocol+(e.port?' / '+e.port:''));
+      if(e.detail) make(tag,'span',e.protocol==='DNS'?e.detail.split(' / Unanswered')[0]:e.detail,'gm-sub');
+      tag.title=nodes[e.src].label+' → '+nodes[e.dst].label+' · '+e.detail;
+    });
+    inspect(rows);
+  }
+  protocol.onchange=query.oninput=()=>{page=0;selected=null;render();};
+  get('.gm-prev').onclick=()=>{page--;selected=null;render();};
+  get('.gm-next').onclick=()=>{page++;selected=null;render();};
+  get('.gm-reset').onclick=()=>choose(layer);
+  choose(initial);root.hidden=false;
+})();
+</script>
+</section>

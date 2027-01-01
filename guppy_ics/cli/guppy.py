@@ -2,7 +2,7 @@ from __future__ import annotations
 from scapy.all import conf
 import argparse, time, os, signal, logging
 import urllib.error
-import json, csv
+import json
 from dataclasses import is_dataclass, asdict
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -467,28 +467,49 @@ def cmd_replay(args) -> int:
     return 0
 
 def cmd_firewall_csv(args) -> int:
-    import subprocess, sys
+    import csv
+    import sqlite3
+    from guppy_ics.analysis.bundle import bundle
+    from guppy_ics.analysis.exports import observations
+    from guppy_ics.analysis.policy import safe_name
+    from guppy_ics.db.history import load, save
 
-    cmd = [
-        sys.executable,
-        "-m",
-        "guppy_ics.cli.guppy",  
-        "firewall",
-        "csv",
-        args.pcap,
-        "--out",
-        args.out,
-    ]
-
-    if args.protocol:
-        for p in args.protocol:
-            cmd.extend(["--protocol", p])
-
-    if args.limit:
-        cmd.extend(["--limit", str(args.limit)])
-
-    subprocess.run(cmd, check=True)
-    return 0
+    try:
+        if not safe_name(args.profile):
+            raise ValueError("Invalid site and sensor profile")
+        if not args.bundle and (args.approvals or args.outbound or args.validate or args.baseline):
+            raise ValueError("Use --bundle to export a policy")
+        if args.limit is not None and args.limit <= 0:
+            raise ValueError("Packet limit must be positive")
+        target = Path(args.bundle) if args.bundle else None
+        if target and target.exists() and any(target.iterdir()):
+            raise ValueError("Use a new or empty bundle directory to preserve previous decisions")
+        output = args.out or (None if target else "observations.csv")
+        sources = (args.pcap, args.validate, args.approvals, args.db)
+        if output and any(Path(output).resolve() == Path(p).resolve() for p in sources if p):
+            raise ValueError("Output cannot replace an input or history database")
+        state = analyze_pcap(args.pcap, enabled_protocols=args.protocol, limit=args.limit)
+        if target:
+            decisions = Path(args.approvals).read_text(encoding="utf8") if args.approvals else ""
+            validation = analyze_pcap(args.validate) if args.validate else None
+            baselines = [load(args.db, args.profile, name) for name in args.baseline]
+            files = bundle(state, args.profile, decisions, args.outbound, validation, baselines)
+        if args.capture:
+            save(args.db, args.profile, args.capture, state)
+        if target:
+            target.mkdir(parents=True, exist_ok=True)
+            for filename, content in files.items():
+                with (target / filename).open("xb") as file:
+                    file.write(content.encode())
+            print(files["summary.json"])
+        if output:
+            Path(output).write_bytes(observations(state).encode())
+        if state.coverage:
+            print("Coverage warnings:", ", ".join(sorted(state.coverage)))
+        return 0
+    except (OSError, ValueError, csv.Error, sqlite3.Error) as exc:
+        print(f"Firewall export failed: {exc}")
+        return 2
 
 
 def cmd_segmentation(args) -> int:
@@ -608,93 +629,21 @@ def build_parser() -> argparse.ArgumentParser:
         required=True
     )
 
-    csv_cmd = fw_sub.add_parser("csv", help="Generate firewall rules as CSV")
+    csv_cmd = fw_sub.add_parser("csv", help="Export observed flows for review")
     csv_cmd.add_argument("pcap", help="PCAP to analyze")
-    csv_cmd.add_argument("--out", default="firewall_rules.csv")
+    csv_cmd.add_argument("--out", help="Observation CSV (default observations.csv without --bundle)")
     csv_cmd.add_argument("--protocol", action="append")
     csv_cmd.add_argument("--limit", type=int)
+    csv_cmd.add_argument("--validate", help="Independent PCAP for offline simulation")
+    csv_cmd.add_argument("--bundle", help="Directory for review and approved rule CSVs")
+    csv_cmd.add_argument("--approvals", help="Trusted, operator-reviewed CSV")
+    csv_cmd.add_argument("--outbound", action="store_true", help="Include egress permits")
+    csv_cmd.add_argument("--baseline", action="append", default=[], help="Compare a named snapshot (repeatable)")
+    csv_cmd.add_argument("--db", default="guppy.sqlite3")
+    csv_cmd.add_argument("--profile", default="local")
+    csv_cmd.add_argument("--capture", help="Save a named snapshot to local SQLite history")
     csv_cmd.set_defaults(func=cmd_firewall_csv)
     return p
-
-### Helper for csv firewall file
-def write_firewall_csv(rules: Iterable[dict], path: str):
-    fieldnames = [
-        "source",
-        "destination",
-        "protocol",
-        "transport",
-        "src_port",
-        "dst_port",
-        "service",
-        "comment",
-    ]
-
-    with open(path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
-        writer.writeheader()
-        for r in rules:
-            writer.writerow(r)
-
-def generate_firewall_rules(state: Any) -> List[dict]:
-    """
-    Generate firewall rules from UI-filtered communications.
-    """
-    comms_raw = _extract_comms(state)
-    comms = filter_communications_for_ui(comms_raw)
-
-    # asset_id -> asset
-    assets = state.assets
-
-    rules = []
-    seen = set()
-
-    for c in comms:
-        src_asset = assets.get(c.get("src_asset_id"))
-        dst_asset = assets.get(c.get("dst_asset_id"))
-        if (
-            is_broadcast_identifier(src_asset.get("identifier") if src_asset else None)
-            or is_broadcast_identifier(dst_asset.get("identifier") if dst_asset else None)
-        ):
-            continue
-
-        if not src_asset or not dst_asset:
-            continue
-
-        src_ids = src_asset.get("identifiers", {})
-        dst_ids = dst_asset.get("identifiers", {})
-
-        src_ip = next(iter(sorted(src_ids.get("ip", []))), None)
-        dst_ip = next(iter(sorted(dst_ids.get("ip", []))), None)
-
-        if not src_ip or not dst_ip:
-            continue
-
-        meta = c.get("metadata", {}) or {}
-
-        transport = meta.get("transport")
-        dst_port = meta.get("dst_port")
-        src_port = meta.get("src_port")
-
-        protocol = c.get("protocol", "unknown")
-        service = c.get("function") or ""
-
-        key = (src_ip, dst_ip, protocol, transport, src_port, dst_port)
-        if key in seen:
-            continue
-        seen.add(key)
-
-        rules.append({
-            "source": src_ip,
-            "destination": dst_ip,
-            "protocol": protocol,
-            "transport": transport or "",
-            "src_port": src_port or "",
-            "dst_port": dst_port or "",
-            "service": service,
-            "comment": f"{src_asset.get('role','')} → {dst_asset.get('role','')}".strip()
-        })
-
-    return rules
 
 def maybe_enhance_with_oads(state: Any, *, capture_id: str, args: Any) -> None:
     if not _oads_enabled(args):
