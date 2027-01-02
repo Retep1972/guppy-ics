@@ -1,11 +1,12 @@
 from pathlib import Path
+from collections import Counter
 import html, os, uuid, threading, shutil, csv, tempfile, zipfile
 import urllib.error
 import re
 from datetime import datetime
 from io import BytesIO
 from guppy_ics.web.topology import network_graph
-from guppy_ics.web.network_view import address_rows, layered_topology, summarize_dns
+from guppy_ics.web.network_view import address_rows, device_caption, layered_topology, summarize_dns
 from typing import Optional
 
 from fastapi import APIRouter, Request, UploadFile, File, Form
@@ -96,7 +97,7 @@ def primary_label(asset: dict) -> str:
     return asset.get("identifier", asset.get("asset_id"))
 
 
-def asset_topology_display(asset: dict | None) -> str:
+def asset_topology_display(asset: dict | None, *, detailed=False, ethernet=False) -> str:
     """
     Human-facing topology label.
     Prefer a device name when known; otherwise show device type/model/role,
@@ -129,6 +130,10 @@ def asset_topology_display(asset: dict | None) -> str:
         or _first_identifier(identifiers, "ipv6")
         or _first_identifier(identifiers, "mac")
     )
+    if ethernet:
+        identifier = _first_identifier(identifiers, "mac") or identifier
+    if detailed:
+        label = device_caption(asset) or identifier or label
     if identifier and str(identifier) != str(label):
         return f"{label} ({identifier})"
     return str(label)
@@ -413,11 +418,8 @@ def build_topology_from_communications(communications, state, *, ethernet=False,
         src_asset = state.assets.get(c["src_asset_id"])
         dst_asset = state.assets.get(c["dst_asset_id"])
 
-        src_disp = asset_topology_display(src_asset)
-        dst_disp = asset_topology_display(dst_asset)
-        if ethernet:
-            src_disp = _first_identifier((src_asset or {}).get("identifiers", {}), "mac") or src_disp
-            dst_disp = _first_identifier((dst_asset or {}).get("identifiers", {}), "mac") or dst_disp
+        src_disp = asset_topology_display(src_asset, detailed=True, ethernet=ethernet)
+        dst_disp = asset_topology_display(dst_asset, detailed=True, ethernet=ethernet)
 
         proto = c.get("protocol", "unknown")
         func = c.get("function")
@@ -445,7 +447,7 @@ def build_topology_from_communications(communications, state, *, ethernet=False,
             continue
         attrs = item.get("attributes", {}) or {}
         src_asset = state.assets.get(item.get("source_asset"))
-        src_disp = asset_topology_display(src_asset)
+        src_disp = asset_topology_display(src_asset, detailed=True)
         if src_disp == "unknown":
             continue
 
@@ -595,6 +597,7 @@ def _result_template_context(request: Request, state, bus_id: str) -> dict:
         "session_preview": state.sessions[:100],
         "assets": assets,
         "communications": communications,
+        "communication_counts": Counter(c["protocol"] for c in communications).most_common(),
         "topology": topology,
         "topology_layers": layers,
         "graph": network_graph(state, communications),

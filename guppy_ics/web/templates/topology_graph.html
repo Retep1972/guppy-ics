@@ -23,6 +23,7 @@
 #g-map .gm-node.gm-right{border-left-color:#87bdf9}
 #g-map .gm-edge{width:26%;left:37%;background:#10241f;color:#a6e2d4;border-radius:20px;text-align:center;font-size:12px;padding:5px}
 #g-map .gm-node span,#g-map .gm-edge span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#g-map .gm-caption-text{font:600 13px/1.4 system-ui;color:var(--accent)}
 #g-map .gm-sub{font:12px/1.5 system-ui;color:var(--dim)}
 #g-map .gm-faded{opacity:.35}
 #g-map .gm-info{border-left:1px solid var(--line);padding:17px;max-height:680px;overflow:auto;overflow-wrap:anywhere}
@@ -39,7 +40,7 @@
 </style>
 <div class="gm-bar gm-tabs" role="group" aria-label="Topology layer"></div>
 <div class="gm-bar">
-  <input type="search" aria-label="Filter connections" placeholder="Find an IP, MAC, device, port or activity">
+  <input type="search" aria-label="Filter connections" placeholder="Find a role, device, IP, MAC, port or activity">
   <select aria-label="Protocol or evidence type"></select>
   <button type="button" class="gm-reset">Reset</button>
 </div>
@@ -78,6 +79,7 @@
     return el;
   };
   const byLayer = {};
+  const display = n => n.caption ? n.caption+' ('+n.label+')' : n.label;
   const labels = new Map();
   for (const [id,n] of Object.entries(nodes)) {
     if (!labels.has(n.label)) labels.set(n.label,[]);
@@ -117,6 +119,7 @@
     }
     for (const id of ids) {
       const n = nodes[id];
+      if(n.caption) make(info,'div',n.caption,'gm-overline');
       make(info,'h4',n.label);
       make(info,'p',n.scope);
       const facts = make(info,'ul');
@@ -135,7 +138,7 @@
       if (ids.length===1) {
         make(info,'p','Connections in this view');
         for (const e of rows.filter(e=>e.src===id || e.dst===id).slice(0,40)) {
-          button(info,(e.src===id?'→ ':'← ')+nodes[e.src===id?e.dst:e.src].label+' · '+e.protocol,()=>{
+          button(info,(e.src===id?'→ ':'← ')+display(nodes[e.src===id?e.dst:e.src])+' · '+e.protocol,()=>{
             selected=e;page=Math.floor(rows.indexOf(e)/pageSize);render();
           });
         }
@@ -149,14 +152,14 @@
       if (focused && focused!==e.src && focused!==e.dst) return false;
       if (protocol.value && e.protocol!==protocol.value) return false;
       const a=nodes[e.src], b=nodes[e.dst];
-      return !term || [a.label,b.label,a.scope,b.scope,e.protocol,e.port,e.detail,...a.facts,...b.facts]
+      return !term || [a.label,b.label,a.caption,b.caption,a.scope,b.scope,e.protocol,e.port,e.detail,...a.facts,...b.facts]
         .some(v=>String(v).toLowerCase().includes(term));
     });
     const start=page*pageSize, visible=rows.slice(start,start+pageSize);
     get('.gm-status').textContent=rows.length ? (start+1)+'–'+(start+visible.length)+' of '+rows.length+' links' : 'No matching links';
     get('.gm-prev').disabled=!page;get('.gm-next').disabled=start+pageSize>=rows.length;
     canvas.replaceChildren();
-    const height=Math.max(280,visible.length*74+52);
+    const height=Math.max(280,visible.length*86+52);
     canvas.style.height=height+'px';
     if (!visible.length) {
       make(canvas,'p',byLayer[layer].length?'Try another filter.':'No evidence for this layer in this capture.','gm-bar');
@@ -177,9 +180,10 @@
         card.style.left=right?'69%':'2%';card.style.top=y(i,ids.length)+'px';
         card.setAttribute('aria-pressed',String(selected===id));
         if (!visible.some(e=>e[side]===id && active(e))) card.classList.add('gm-faded');
+        if(n.caption) make(card,'span',n.caption,'gm-caption-text');
         make(card,'span',n.label);
         const sub=n.scope==='unspecified / unspecified'?'View evidence':n.scope;
-        make(card,'span',sub,'gm-sub');card.title=n.label+' · '+sub;
+        make(card,'span',sub,'gm-sub');card.title=display(n)+' · '+sub;
       });
       visible.forEach((e,i)=>{
         const p=document.createElementNS(svg.namespaceURI,'path');
@@ -197,7 +201,7 @@
       if (!active(e)) tag.classList.add('gm-faded');
       make(tag,'span',e.protocol+(e.port?' / '+e.port:''));
       if(e.detail) make(tag,'span',e.protocol==='DNS'?e.detail.split(' / Unanswered')[0]:e.detail,'gm-sub');
-      tag.title=nodes[e.src].label+' → '+nodes[e.dst].label+' · '+e.detail;
+      tag.title=display(nodes[e.src])+' → '+display(nodes[e.dst])+' · '+e.detail;
     });
     inspect(rows);
   }

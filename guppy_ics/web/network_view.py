@@ -1,6 +1,67 @@
 """Report-only summaries. Keep original communication, session and policy data intact."""
+import re
 from collections import defaultdict
 from ipaddress import ip_address
+
+
+def device_caption(asset):
+    """Describe an endpoint without changing identity, address or policy data."""
+    if not asset:
+        return ""
+    meta = asset.get("metadata") or {}
+    profile = asset.get("oads_profile")
+    profile = profile if isinstance(profile, dict) else {}
+    ids = asset.get("identifiers") or {}
+    neighbor = meta.get("raw_protocol_identity") or {}
+    lldp = neighbor.get("lldp") or {}
+    description = str(lldp.get("system_description") or "")
+    advertised = ""
+    if re.search(r"SIMATIC S7[^,]*,\s*CPU", description, re.I):
+        advertised = "PLC"
+    elif re.search(r"\bSIMATIC HMI\b", description, re.I):
+        advertised = "HMI"
+    elif re.search(r"\bswitch\b", description, re.I):
+        advertised = "Switch"
+
+    def usable(value):
+        return isinstance(value, str) and value.strip().lower() not in {"", "unknown", "none", "n/a"}
+
+    acronyms = {"plc", "hmi", "scada", "rtu", "http", "dns", "dhcp", "snmp", "opc", "ua", "io"}
+    roles = []
+    for value in (profile.get("device_type"), advertised, asset.get("role")):
+        if not usable(value):
+            continue
+        words = value.replace("_", " ").split()
+        role = " ".join(w.upper() if w.lower() in acronyms else w.capitalize() for w in words)
+        if role == "Network Switch":
+            role = "Switch"
+        if role not in roles and role not in {"Network Device", "Device", "Client", "Server"}:
+            roles.append(role)
+    if not roles:
+        fallback = next((v for v in (profile.get("model"), asset.get("role"), profile.get("device_type"))
+                         if usable(v)), "")
+        if fallback:
+            roles.append(fallback if fallback == profile.get("model") else fallback.replace("_", " ").title())
+
+    chassis = lldp.get("chassis_id")
+    if chassis in ids.get("mac", ()) or chassis in ids.get("ip", ()):
+        chassis = None
+    name = next((v for v in (meta.get("station_name"), meta.get("hostname"), profile.get("name"),
+                             profile.get("hostname"), *sorted(ids.get("hostname", ())), lldp.get("system_name"),
+                             chassis)
+                 if usable(v)), "")
+    if name and name.casefold() not in {r.casefold() for r in roles}:
+        roles.append(name)
+    return " / ".join(roles)
+
+
+def endpoint_caption(state, address):
+    return device_caption(state.assets.get(state.asset_index.get(address)))
+
+
+def endpoint_text(state, address):
+    caption = endpoint_caption(state, address)
+    return f"{caption} ({address})" if caption and caption != address else address
 
 
 def summarize_dns(communications, state):
@@ -79,6 +140,7 @@ def address_rows(state):
     for (mac, ip, interface, vlan), reasons in sorted(evidence.items(), key=lambda item: (
             not item[0][1], item[0][1], item[0][0], item[0][2:])):
         yield dict(mac=mac, ip=ip, interface=interface, vlan=vlan, label=labels.get(mac),
+                   caption=endpoint_caption(state, mac or ip),
                    evidence=", ".join(sorted(reasons)), conflict=ip in state.conflicts)
 
 
@@ -98,7 +160,8 @@ def layered_topology(communications, state, build):
         if proto != "ip_2":  # IGMP membership is displayed separately.
             paths[src, dst, interface, vlan] += flow["packet_count"]
     for (src, dst, interface, vlan), packets in sorted(paths.items()):
-        network.setdefault(src, []).append(f"{dst} ({packets} packets, {interface} / {vlan})")
+        network.setdefault(endpoint_text(state, src), []).append(
+            f"{endpoint_text(state, dst)} ({packets} packets, {interface} / {vlan})")
     return [
         ("Layer 2 / Ethernet", build(ethernet, state, ethernet=True, include_evidence=False)),
         ("Layer 3 / IP and multicast", network),

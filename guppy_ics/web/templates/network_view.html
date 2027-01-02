@@ -1,7 +1,28 @@
 <section class="network-view">
     <h2>Communications</h2>
-    <p class="note">{{ communications|length }} displayed relationships from {{ summary.communications }} raw communication records. DNS rows combine UDP client ports per resolver, interface and VLAN. Reply counts reflect only this capture.</p>
-    <div style="overflow:auto">
+    {% if communications %}
+    <style>
+        .comm-overview { display:flex; flex-wrap:wrap; gap:6px 16px; align-items:center; margin-bottom:10px }
+        .comm-overview .comm-count { color:#b9ffc9; white-space:nowrap; font-size:.9em }
+        .comm-details > summary { cursor:pointer; width:fit-content; padding:6px 14px; border:1px solid #399c71;
+            border-radius:6px; background:#102a25; color:#78ffc1; font-weight:bold }
+        .comm-details > summary:hover, .comm-details > summary:focus-visible { border-color:#78ffc1 }
+        .comm-details[open] > summary .show, .comm-details:not([open]) > summary .hide { display:none }
+        .comm-scroll { max-height:55vh; overflow:auto }
+        .comm-scroll th { position:sticky; top:0; background:#0d2716; z-index:1 }
+    </style>
+    <div class="comm-overview">
+        <strong>{{ communications|length }} relationship{{ 's' if communications|length != 1 }}</strong>
+        <span>{{ communication_counts|length }} protocol{{ 's' if communication_counts|length != 1 }}</span>
+        {% for protocol, count in communication_counts[:5] %}
+        <span class="comm-count">{{ protocol|upper }} &middot; {{ count }}</span>
+        {% endfor %}
+        {% if communication_counts|length > 5 %}<span class="comm-count">+{{ communication_counts|length - 5 }} more</span>{% endif %}
+    </div>
+    <details class="comm-details">
+    <summary><span class="show">Details</span><span class="hide">Hide details</span></summary>
+    <p class="note">Grouped from {{ summary.communications }} raw communication records. DNS rows combine UDP client ports per resolver, interface and VLAN. Reply counts reflect only this capture.</p>
+    <div class="comm-scroll" tabindex="0" role="region" aria-label="Communication details">
     <table>
         <thead><tr><th>Protocol</th><th>Source</th><th>Source port</th><th>Destination</th><th>Destination port</th><th>Activity</th></tr></thead>
         <tbody>
@@ -19,8 +40,12 @@
         </tbody>
     </table>
     </div>
+    </details>
+    {% else %}
+    <p>No communications detected.</p>
+    {% endif %}
     <h2>Topology</h2>
-    <p class="note">Arrows show observed traffic or group membership. They do not establish physical cabling, control authority or firewall permissions.</p>
+    <p class="note">Labels show available asset roles, device names and types inferred from advertised descriptions. Arrows show observed traffic or group membership. They do not establish physical cabling, control authority or firewall permissions.</p>
     {% if graph is defined %}{% include "topology_graph.html" %}{% endif %}
     {% for title, nodes in topology_layers %}
         <h3>{{ title }}</h3>
@@ -44,7 +69,7 @@
             <tbody>{% for row in address_rows %}
                 <tr><td>{{ row.mac }}</td><td>{{ row.ip }}</td>
                     <td>{{ row.evidence }}{% if row.conflict %} <strong> &middot; Review binding</strong>{% endif %}</td>
-                    <td>{{ row.label or '' }}</td><td>{{ row.interface }}{% if row.vlan %} / {{ row.vlan }}{% endif %}</td></tr>
+                    <td>{% if row.caption %}<strong>{{ row.caption }}</strong><br>{% endif %}{{ row.label or '' }}</td><td>{{ row.interface }}{% if row.vlan %} / {{ row.vlan }}{% endif %}</td></tr>
             {% endfor %}</tbody>
         </table>
         </div>

@@ -1,7 +1,7 @@
 """Build a read-only graph for the live result view and standalone report."""
 from collections import defaultdict
 
-from guppy_ics.web.network_view import REASONS
+from guppy_ics.web.network_view import REASONS, endpoint_caption
 
 
 def device_groups(state):
@@ -88,7 +88,8 @@ def network_graph(state, communications):
         if key not in ids:
             uid = str(len(ids))
             ids[key] = uid
-            nodes[uid] = dict(label=value, scope=" / ".join(scope), kind=kind, facts=[])
+            caption = endpoint_caption(state, value) if kind == "address" else ""
+            nodes[uid] = dict(label=value, caption=caption, scope=" / ".join(scope), kind=kind, facts=[])
         return ids[key]
 
     def edge(layer, src, dst, protocol, detail, port=""):
@@ -113,6 +114,9 @@ def network_graph(state, communications):
     for number, group in enumerate(device_groups(state), 1):
         scope = tuple(group["members"][0][:2])
         root = node(group["name"], scope, f"device {number}")
+        captions = {endpoint_caption(state, mac) for _, _, mac in group["members"]} - {""}
+        if len(captions) == 1:
+            nodes[root]["caption"] = next(iter(captions)).removesuffix(" / " + group["name"])
         nodes[root]["facts"].extend([group["confidence"], *group["reasons"]])
         for _, _, mac in group["members"]:
             member = node(mac, scope)

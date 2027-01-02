@@ -86,3 +86,48 @@ def test_report_escapes_capture_strings_and_keeps_scope():
     assert "</script><script>alert" not in result
     assert "g-map-data" in result and "42 frames" in result
     assert "eth0 / 7" in result
+
+
+def test_device_roles_keep_addresses_and_names_in_graph_and_text():
+    state = AnalysisState()
+    state.register_asset(IP, role="modbus_server", metadata={"station_name": "pump-01"})
+    state.register_asset("10.0.0.1", role="plc")
+    state.register_communication(src="10.0.0.1", dst=IP, protocol="modbus",
+                                 metadata={"src_port": 50123, "dst_port": 502})
+    before = deepcopy(vars(state))
+    ctx = _result_template_context(None, state, "demo")
+    labels = {n["label"]: n["caption"] for n in ctx["graph"]["nodes"].values()}
+    assert labels == {IP: "Modbus Server / pump-01", "10.0.0.1": "PLC"}
+    assert "Modbus Server / pump-01 (10.0.0.42)" in ctx["topology"]["PLC (10.0.0.1)"][0]
+    assert vars(state) == before
+
+
+def test_mac_roles_and_lldp_descriptions():
+    state = AnalysisState()
+    device = state.register_asset(A, role="network_device", metadata={"hostname": "rack-1"})
+    state.assets[device]["oads_profile"] = {"device_type": "network_switch"}
+    state.register_asset(B, role="network_device", metadata={
+        "raw_protocol_identity": {"lldp": {"system_description": "Siemens, SIMATIC S7, CPU-1200"}}
+    })
+    state.register_communication(src=A, dst=B, protocol="profinet")
+    ctx = _result_template_context(None, state, "demo")
+    labels = {n["label"]: n["caption"] for n in ctx["graph"]["nodes"].values()}
+    assert labels == {A: "Switch / rack-1", B: "PLC"}
+    assert f"PLC ({B})" in ctx["topology"][f"Switch / rack-1 ({A})"][0]
+
+
+def test_communications_summary_is_compact_and_topology_stays_visible():
+    state = AnalysisState()
+    empty = render_result_report_html(_result_template_context(None, state, "demo"))
+    assert "No communications detected." in empty
+    assert 'class="comm-details"' not in empty
+    for protocol in ("http", "s7comm", "modbus", "snmp", "opcua", "dnp3"):
+        state.register_communication(src=A, dst=B, protocol=protocol)
+    state.register_communication(src=B, dst=A, protocol="http")
+    report = render_result_report_html(_result_template_context(None, state, "demo"))
+    overview, details = report.split('<details class="comm-details">')
+    assert "7 relationships" in overview and "6 protocols" in overview
+    assert "HTTP &middot; 2" in overview and "+1 more" in overview
+    table, topology = details.split("</details>", 1)
+    assert table.count("<tr>") == 8  # seven relationships plus column headers
+    assert "<h2>Topology</h2>" in topology
